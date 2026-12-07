@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cast Admin</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; color: #222; }
+    h1 { font-size: 22px; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    label { display: block; margin: 10px 0 4px; font-size: 14px; }
+    input, select, button { font-size: 15px; }
+    button { padding: 10px 16px; border: 0; border-radius: 8px; background: #006fff; color: #fff; cursor: pointer; }
+    button.secondary { background: #888; }
+    #preview { max-width: 100%; max-height: 220px; margin-top: 10px; display: none; border-radius: 6px; }
+    #msg { margin-top: 10px; font-size: 14px; }
+    ul { padding-left: 18px; }
+    li { margin: 6px 0; font-size: 14px; }
+    li img { height: 40px; vertical-align: middle; margin-right: 8px; border-radius: 4px; }
+    code { background: #f2f2f2; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Enviar para o Cast</h1>
+
+  <div class="card">
+    <label>Foto ou vídeo (JPG, PNG, WEBP, MP4, MKV, MOV, WEBM)</label>
+    <input type="file" id="file" accept="image/*,video/*,.mkv">
+    <img id="preview" alt="">
+
+    <label>Tempo na tela (segundos, só para foto)</label>
+    <input type="number" id="duration" value="10" min="1">
+
+    <label>Modo</label>
+    <select id="mode">
+      <option value="replace">Substituir: mostrar só esta</option>
+      <option value="append">Adicionar à playlist</option>
+    </select>
+
+    <p><button id="send">Enviar</button> <button id="clear" class="secondary">Limpar playlist</button></p>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card" id="jobsCard" style="display:none">
+    <strong>Conversões</strong>
+    <ul id="jobs"></ul>
+  </div>
+
+  <div class="card">
+    <strong>Playlist atual</strong>
+    <ul id="list"></ul>
+    <p style="font-size:13px">URL do player para o Web Mode: <code id="playerUrl"></code></p>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $('playerUrl').textContent = `${location.origin}/player/`;
+
+    $('file').onchange = () => {
+      const f = $('file').files[0];
+      if (f && f.type.startsWith('image/')) {
+        $('preview').src = URL.createObjectURL(f);
+        $('preview').style.display = 'block';
+      } else {
+        $('preview').style.display = 'none';
+      }
+    };
+
+    async function refresh() {
+      const res = await fetch('/player/playlist.json?t=' + Date.now());
+      const pl = await res.json();
+      $('list').innerHTML = (pl.items || []).map((i) =>
+        `<li>${i.type === 'image' ? `<img src="${i.url.startsWith('http') ? '' : '/player/'}${i.url}" onerror="this.remove()">` : '🎬 '}${i.url} (${i.type}${i.type === 'image' ? `, ${i.duration}s` : ''})</li>`
+      ).join('') || '<li>vazia</li>';
+    }
+
+    $('send').onclick = async () => {
+      const f = $('file').files[0];
+      if (!f) { $('msg').textContent = 'Escolha um arquivo.'; return; }
+      $('msg').textContent = 'Enviando...';
+      $('send').disabled = true;
+      try {
+        const qs = new URLSearchParams({ name: f.name, duration: $('duration').value, mode: $('mode').value });
+        const res = await fetch('/api/upload?' + qs, { method: 'POST', body: f });
+        const out = await res.json();
+        if (!res.ok) $('msg').textContent = 'Erro: ' + out.error;
+        else if (out.job) $('msg').textContent = 'Enviado! Convertendo em segundo plano; entra no Cast quando terminar.';
+        else $('msg').textContent = 'Enviado! O Cast atualiza em até 5 segundos.';
+        refresh();
+        refreshJobs();
+      } catch (e) {
+        $('msg').textContent = 'Erro: ' + e.message;
+      }
+      $('send').disabled = false;
+    };
+
+    $('clear').onclick = async () => {
+      await fetch('/api/clear', { method: 'POST', body: '{}' });
+      $('msg').textContent = 'Playlist limpa.';
+      refresh();
+    };
+
+    let lastActive = 0;
+    async function refreshJobs() {
+      try {
+        const { jobs } = await (await fetch('/api/jobs')).json();
+        $('jobsCard').style.display = jobs.length ? 'block' : 'none';
+        $('jobs').innerHTML = jobs.slice().reverse().map((j) => {
+          const st = j.status === 'convertendo' ? `convertendo ${j.progress}%`
+            : j.status === 'pronto' ? 'pronto ✓' : `erro: ${j.error}`;
+          return `<li><b>${j.name}</b>: ${st}${j.note ? `<br><small>${j.note}</small>` : ''}</li>`;
+        }).join('');
+        const active = jobs.filter((j) => j.status === 'convertendo').length;
+        if (active < lastActive) refresh(); // alguma terminou -> atualiza a playlist
+        lastActive = active;
+      } catch (e) { /* servidor fora do ar */ }
+    }
+
+    refresh();
+    refreshJobs();
+    setInterval(refreshJobs, 3000);
+  </script>
+</body>
+</html>
